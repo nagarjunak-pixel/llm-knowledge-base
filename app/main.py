@@ -11,6 +11,12 @@ from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 
 from .compile import compile_once, update_index
+from .canary_and_notetaker import (
+    AuditLogEntry,
+    CanaryErasureVerifier,
+    CausalNotebookCompactor,
+    TrajectoryStepObservation,
+)
 from .config import Settings, get_settings
 from .db import Database
 from .ingest import add_source, status as ingest_status
@@ -214,6 +220,92 @@ def api_query(payload: dict, settings: Settings = Depends(get_settings),
     if not question:
         raise HTTPException(status_code=400, detail="question required")
     return answer(settings, db, llm, question, save=bool(payload.get("save", True)))
+
+
+@app.post("/api/privacy/verify-canary")
+def api_verify_canary(payload: dict):
+    data = payload or {}
+    try:
+        verifier = CanaryErasureVerifier(
+            max_allowed_audit_raw_chars=int(data.get("max_allowed_audit_raw_chars", 0))
+        )
+        audit_entries = [
+            AuditLogEntry(
+                trace_id=str(e.get("trace_id", "tr-0")),
+                principal_id=str(e.get("principal_id", "user")),
+                retrieved_chunk_ids=tuple(e.get("retrieved_chunk_ids", [])),
+                raw_text_logged=str(e.get("raw_text_logged", "")),
+            )
+            for e in data.get("audit_entries", [])
+        ]
+        rep = verifier.verify_erasure(
+            canary_token=str(data.get("canary_token", "")),
+            deleted_doc_id=str(data.get("deleted_doc_id", "")),
+            vector_payloads=data.get("vector_payloads", {}),
+            lexical_index_docs=data.get("lexical_index_docs", {}),
+            semantic_cache_entries=data.get("semantic_cache_entries", {}),
+            audit_entries=audit_entries,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "canary_token": rep.canary_token,
+        "deleted_doc_id": rep.deleted_doc_id,
+        "erasure_verified": rep.erasure_verified,
+        "chunk_id_only_compliant": rep.chunk_id_only_compliant,
+        "residual_vector_hits": list(rep.residual_vector_hits),
+        "residual_lexical_hits": list(rep.residual_lexical_hits),
+        "residual_cache_hits": list(rep.residual_cache_hits),
+        "audit_plaintext_leak_traces": list(rep.audit_plaintext_leak_traces),
+        "attestation_sha256": rep.attestation_sha256,
+    }
+
+
+@app.post("/api/notebook/compact")
+def api_compact_notebook(payload: dict):
+    data = payload or {}
+    try:
+        compactor = CausalNotebookCompactor(
+            gamma=float(data.get("gamma", 0.90)),
+            max_rules=int(data.get("max_rules", 12)),
+            min_causal_score=float(data.get("min_causal_score", 0.25)),
+        )
+        trajectories = [
+            [
+                TrajectoryStepObservation(
+                    step_index=int(s.get("step_index", i)),
+                    context_trigger=str(s.get("context_trigger", "")),
+                    action_taken=str(s.get("action_taken", "")),
+                    verification_signal=str(s.get("verification_signal", "")),
+                    immediate_reward=float(s.get("immediate_reward", 0.0)),
+                    is_noise_or_reverted=bool(s.get("is_noise_or_reverted", False)),
+                )
+                for i, s in enumerate(traj)
+            ]
+            for traj in data.get("trajectories", [])
+        ]
+        rep = compactor.compact_trajectories(trajectories)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "input_step_count": rep.input_step_count,
+        "retained_rule_count": rep.retained_rule_count,
+        "compaction_ratio": rep.compaction_ratio,
+        "markdown_notebook": rep.markdown_notebook,
+        "rules": [
+            {
+                "rule_key": r.rule_key,
+                "when_trigger": r.when_trigger,
+                "do_action": r.do_action,
+                "verify_check": r.verify_check,
+                "support_count": r.support_count,
+                "accumulated_causal_score": r.accumulated_causal_score,
+            }
+            for r in rep.rules
+        ],
+    }
 
 
 # ---- helpers ---------------------------------------------------------------

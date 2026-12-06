@@ -103,6 +103,8 @@ TLS is handled automatically by Caddy. For nginx use a standard proxy_pass to `h
 | GET    | `/api/search?q=...`   | FTS5 search over the wiki + raw + outputs      |
 | POST   | `/api/compile`        | summarize pending sources, rebuild index       |
 | POST   | `/api/query`          | `{question, save?}` → answer + sources + file  |
+| POST   | `/api/privacy/verify-canary` | `v1.2.0` `DELETE-CANARY` erasure & chunk-ID-only audit check |
+| POST   | `/api/notebook/compact`      | `v1.2.0` `NoteTaker` (`arXiv:2612.06319`) causal notebook compactor |
 | POST   | `/ingest/upload`      | multipart upload, stored under `raw/<category>/` |
 
 Example:
